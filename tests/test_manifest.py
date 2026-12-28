@@ -209,6 +209,68 @@ class TestCursorRule(unittest.TestCase):
         self.assertIn("mem0_search", body)
 
 
+class TestAntigravityPluginJson(unittest.TestCase):
+    # agy 的 schema 是 additionalProperties: false
+    ALLOWED = {
+        "$schema", "name", "displayName", "description", "version", "disabled", "logo",
+        "suggestedPrompts", "skills", "author", "homepage", "repository", "license",
+        "keywords", "extensions",
+    }
+
+    def setUp(self):
+        self.data = read_json(".antigravity-plugin", "plugin.json")
+
+    def test_name_version_and_known_fields(self):
+        self.assertEqual(self.data["name"], "mem0-oss")
+        self.assertEqual(
+            self.data["version"], read_json(".claude-plugin", "plugin.json")["version"]
+        )
+        self.assertLessEqual(set(self.data), self.ALLOWED)
+
+
+class TestAntigravityHooksJson(unittest.TestCase):
+    """agy 只读插件根目录的 hooks.json,顶层键是 hook 名而不是事件名。"""
+
+    def setUp(self):
+        self.events = read_json("hooks.json")["mem0-oss"]
+
+    def handlers(self):
+        return [(event, h) for event, items in self.events.items() for h in items]
+
+    def test_registers_exactly_the_three_events_as_flat_lists(self):
+        self.assertEqual(sorted(self.events), ["PreInvocation", "SessionStart", "Stop"])
+        for event, handler in self.handlers():
+            self.assertIn("command", handler, event)
+
+    def test_commands_are_relative_to_the_plugin_root(self):
+        # hook 的 cwd 是插件目录,而 PLUGIN_ROOT 不会在 command 里被展开
+        expected = {
+            "SessionStart": "./bin/mem0-oss agy-hook session-start",
+            "PreInvocation": "./bin/mem0-oss agy-hook pre-invocation",
+            "Stop": "./bin/mem0-oss agy-hook stop",
+        }
+        self.assertEqual({e: h["command"] for e, h in self.handlers()}, expected)
+
+    def test_timeouts_have_margin_over_inner_waits(self):
+        import sys
+
+        sys.path.insert(0, os.path.join(ROOT, "lib"))
+        from mem0_oss import agy_hooks, config, hooks
+
+        inner_ms = {
+            "SessionStart": hooks.PROBE_TIMEOUT_MS,
+            "PreInvocation": config.DEFAULT_RECALL_TIMEOUT_MS,
+            "Stop": agy_hooks.REPLY_WAIT_SECONDS * 1000,
+        }
+        for event, handler in self.handlers():
+            self.assertLessEqual(handler["timeout"], 10, event)
+            self.assertGreaterEqual(
+                handler["timeout"] * 1000 - inner_ms[event],
+                TestTimeoutMargins.MIN_MARGIN_MS,
+                event,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -1,0 +1,25 @@
+{
+  "mem0-oss": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./bin/mem0-oss agy-hook session-start",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "./bin/mem0-oss agy-hook pre-invocation",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "./bin/mem0-oss agy-hook stop",
+        "timeout": 10
+      }
+    ]
+  }
+}
