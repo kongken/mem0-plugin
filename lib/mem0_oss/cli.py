@@ -13,7 +13,7 @@ import sys
 
 from . import client as client_mod
 from . import config as config_mod
-from . import cursor_hooks, hooks, installer, mcp_server, pi_hooks, privacy
+from . import agy_hooks, cursor_hooks, hooks, installer, mcp_server, pi_hooks, privacy
 
 CLOUD_KEY_PREFIX = "m0-"
 OSS_KEY_PREFIX = "m0sk_"
@@ -38,7 +38,17 @@ _PI_HANDLERS = {
     "agent-end": pi_hooks.agent_end,
 }
 
+_AGY_HANDLERS = {
+    "session-start": agy_hooks.session_start,
+    "pre-invocation": agy_hooks.pre_invocation,
+    "stop": agy_hooks.stop,
+}
+
 _ALWAYS_ALLOW = {"continue": True}
+
+# agy 要求每个 hook 都在 stdout 上给出合法 JSON,空输出会被记成解析失败。
+# Stop 的 decision 是必填字段,只有 "continue" 会拦住结束,空串即放行
+_AGY_NO_OPINION = {"stop": {"decision": ""}}
 
 
 def _log_crash_safely(message):
@@ -82,6 +92,23 @@ def _run_pi_hook(event):
                 sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
     except BaseException as exc:  # noqa: BLE001
         _log_crash_safely("pi hook %s crashed: %s" % (event, exc))
+    return 0
+
+
+def _run_agy_hook(event):
+    """agy 侧的 fail-open:没有可注入的内容、或任何失败,都输出一个"无意见"
+    的合法 JSON,而不是空输出。"""
+    result = None
+    try:
+        payload = _read_stdin_json()
+        if payload is not None:
+            result = _AGY_HANDLERS[event](config_mod.load(), payload)
+    except BaseException as exc:  # noqa: BLE001
+        _log_crash_safely("agy hook %s crashed: %s" % (event, exc))
+        result = None
+    if result is None:
+        result = _AGY_NO_OPINION.get(event, {})
+    sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
     return 0
 
 
@@ -267,6 +294,9 @@ def _build_parser():
     pi_parser = subparsers.add_parser("pi-hook", help="供 pi 扩展调用")
     pi_parser.add_argument("event", choices=sorted(_PI_HANDLERS))
 
+    agy_parser = subparsers.add_parser("agy-hook", help="供 Antigravity CLI(agy)hooks 调用")
+    agy_parser.add_argument("event", choices=sorted(_AGY_HANDLERS))
+
     subparsers.add_parser("status", help="配置与连通性体检")
     subparsers.add_parser("profile", help="列出当前作用域的全部记忆")
     subparsers.add_parser("mcp", help="起 stdio MCP server(供宿主 MCP 配置调用)")
@@ -322,10 +352,12 @@ def main(argv=None):
         # 绕得过 _run_hook 的 except Exception。hook 路径必须压成 0:
         # UserPromptSubmit 上的非零退出会抹掉用户刚敲的那条 prompt,
         # 一个 hooks.json 里的拼写错误不该有这种后果。
-        if argv and argv[0] in ("hook", "cursor-hook", "pi-hook"):
+        if argv and argv[0] in ("hook", "cursor-hook", "pi-hook", "agy-hook"):
             if argv[0] == "cursor-hook":
                 # 连事件名都解析不出来,只能按最保守口径恒放行
                 sys.stdout.write(json.dumps(_ALWAYS_ALLOW) + "\n")
+            elif argv[0] == "agy-hook":
+                sys.stdout.write("{}\n")
             return 0
         raise
 
@@ -341,6 +373,9 @@ def main(argv=None):
 
     if args.command == "pi-hook":
         return _run_pi_hook(args.event)
+
+    if args.command == "agy-hook":
+        return _run_agy_hook(args.event)
 
     # argparse 的 nargs="+" 收成列表,拼回原始文本
     if hasattr(args, "query"):
